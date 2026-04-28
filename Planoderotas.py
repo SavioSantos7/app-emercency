@@ -1204,6 +1204,294 @@ def build_demand_vs_output_vs_plan(
 
 
 # =========================
+# GERAÇÃO DE PNG DO REPORT
+# =========================
+def generate_report_png(
+    output_final: pd.DataFrame,
+    analyses: dict,
+    occupancy_m3: float,
+    occupancy_kg: float,
+) -> bytes:
+    """Gera PNG do dashboard usando matplotlib puro — sem dependências externas."""
+    import io as _io
+    from datetime import datetime
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.gridspec as gridspec
+    from matplotlib.patches import FancyBboxPatch
+    import matplotlib.patheffects as pe
+    import numpy as np
+
+    # ── Paleta ────────────────────────────────────────
+    NAVY   = "#1E2761"
+    TEAL   = "#028090"
+    ACCENT = "#02C39A"
+    BLUE   = "#2E4DA3"
+    AMBER  = "#F59E0B"
+    CORAL  = "#EF4444"
+    GREEN  = "#1D9E75"
+    PURPLE = "#534AB7"
+    LGRAY  = "#F0F4FF"
+    GRAY   = "#64748B"
+
+    # ── Dados ─────────────────────────────────────────
+    resumo_frota_df = analyses.get("Resumo_Frota", pd.DataFrame())
+    resumo_cls_df   = analyses.get("Resumo_Classe", pd.DataFrame())
+    uso_hub_df      = analyses.get("Uso_HUB_Frota", pd.DataFrame())
+    faltas_df       = analyses.get("Faltas_Resumo_Cluster", pd.DataFrame())
+    sinergia_df     = analyses.get("Sinergia_Emprestimos", pd.DataFrame())
+
+    n_faltas      = len(faltas_df) if not faltas_df.empty else 0
+    n_sinergia    = int(sinergia_df["Veiculos"].sum()) if not sinergia_df.empty and "Veiculos" in sinergia_df.columns else 0
+    total_oferta  = int(resumo_frota_df["Oferta"].sum())  if not resumo_frota_df.empty and "Oferta" in resumo_frota_df.columns else 0
+    total_usado   = int(resumo_frota_df["Usado"].sum())   if not resumo_frota_df.empty and "Usado"  in resumo_frota_df.columns else 0
+    total_saldo   = total_oferta - total_usado
+    util_geral    = (total_usado / total_oferta * 100) if total_oferta > 0 else 0.0
+    n_clusters    = output_final["Cluster"].nunique() if not output_final.empty else 0
+    n_hubs        = output_final["HUB"].nunique()     if not output_final.empty else 0
+    cor_util      = GREEN if util_geral >= 80 else (AMBER if util_geral >= 50 else CORAL)
+    cor_falta     = CORAL if n_faltas > 0 else GREEN
+
+    # ── Layout principal ──────────────────────────────
+    fig = plt.figure(figsize=(20, 28), facecolor="#F1F5F9")
+    gs = gridspec.GridSpec(
+        7, 2,
+        figure=fig,
+        hspace=0.45, wspace=0.25,
+        top=0.97, bottom=0.02,
+        left=0.04, right=0.97,
+        height_ratios=[0.7, 0.55, 3.2, 3.2, 3.2, 2.8, 2.5],
+    )
+
+    # ── Helper: fundo de card ─────────────────────────
+    def card_bg(ax, color="white", border=LGRAY):
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        ax.set_facecolor(color)
+        fig.patches.append(FancyBboxPatch(
+            (ax.get_position().x0 - 0.005, ax.get_position().y0 - 0.005),
+            ax.get_position().width + 0.010,
+            ax.get_position().height + 0.010,
+            boxstyle="round,pad=0.005", linewidth=1,
+            edgecolor=border, facecolor="white",
+            transform=fig.transFigure, zorder=0,
+        ))
+
+    # ── FAIXA DE CABEÇALHO ────────────────────────────
+    ax_header = fig.add_subplot(gs[0, :])
+    ax_header.set_facecolor(NAVY)
+    ax_header.set_xlim(0, 1); ax_header.set_ylim(0, 1)
+    for spine in ax_header.spines.values(): spine.set_visible(False)
+    ax_header.tick_params(left=False, bottom=False, labelleft=False, labelbottom=False)
+    # Faixa teal
+    ax_header.axhspan(0, 0.08, color=TEAL)
+    ax_header.text(0.01, 0.92, "RELATÓRIO DE ALOCAÇÃO", color=ACCENT,
+                   fontsize=9, fontweight="bold", va="top", transform=ax_header.transAxes)
+    ax_header.text(0.01, 0.72, "Distribuição de Frota por Cluster", color="white",
+                   fontsize=18, fontweight="bold", va="top", transform=ax_header.transAxes)
+    ax_header.text(0.01, 0.32,
+                   f"Gerado em {datetime.now().strftime('%d/%m/%Y às %H:%M')}   ·   "
+                   f"Ocupação m³: {occupancy_m3:.0%}   ·   Ocupação kg: {occupancy_kg:.0%}   ·   "
+                   f"{n_clusters} clusters   ·   {n_hubs} HUBs",
+                   color="#AABCD0", fontsize=9, va="top", transform=ax_header.transAxes)
+
+    # ── KPIs ──────────────────────────────────────────
+    ax_kpis = fig.add_subplot(gs[1, :])
+    ax_kpis.set_facecolor("#F1F5F9")
+    for spine in ax_kpis.spines.values(): spine.set_visible(False)
+    ax_kpis.tick_params(left=False, bottom=False, labelleft=False, labelbottom=False)
+
+    kpis = [
+        (str(total_usado),        "Veículos alocados",    NAVY),
+        (f"{util_geral:.1f}%",    "Utilização",           cor_util),
+        (str(total_oferta),       "Oferta total",         NAVY),
+        (str(total_saldo),        "Saldo restante",       TEAL),
+        (str(n_sinergia),         "Em sinergia",          PURPLE),
+        (f"{'⚠' if n_faltas>0 else '✓'} {n_faltas}", "Clusters c/ falta", cor_falta),
+    ]
+    kpi_w = 1 / len(kpis)
+    for i, (val, lbl, cor) in enumerate(kpis):
+        x = i * kpi_w + kpi_w * 0.05
+        w = kpi_w * 0.90
+        ax_kpis.add_patch(FancyBboxPatch((x, 0.05), w, 0.90,
+            boxstyle="round,pad=0.02", linewidth=1,
+            edgecolor="#D0DAFF", facecolor="white",
+            transform=ax_kpis.transAxes))
+        ax_kpis.text(x + w/2, 0.68, val, color=cor, fontsize=16, fontweight="bold",
+                     ha="center", va="center", transform=ax_kpis.transAxes)
+        ax_kpis.text(x + w/2, 0.22, lbl, color=GRAY, fontsize=8,
+                     ha="center", va="center", transform=ax_kpis.transAxes)
+
+    # ── GRÁFICO 1: HUB ────────────────────────────────
+    ax_hub = fig.add_subplot(gs[2, 0])
+    if not uso_hub_df.empty:
+        hub_tot = uso_hub_df.groupby("HUB", as_index=False)["Veiculos"].sum().sort_values("Veiculos")
+        bars = ax_hub.barh(hub_tot["HUB"], hub_tot["Veiculos"],
+                           color=[TEAL if i%2==0 else ACCENT for i in range(len(hub_tot))],
+                           edgecolor="white", height=0.6)
+        for bar, val in zip(bars, hub_tot["Veiculos"]):
+            ax_hub.text(bar.get_width() + hub_tot["Veiculos"].max()*0.01,
+                        bar.get_y() + bar.get_height()/2,
+                        str(int(val)), va="center", fontsize=8, color=NAVY, fontweight="bold")
+        ax_hub.set_facecolor("#F8FAFC")
+        ax_hub.spines["top"].set_visible(False); ax_hub.spines["right"].set_visible(False)
+        ax_hub.tick_params(labelsize=8)
+        ax_hub.set_xlim(0, hub_tot["Veiculos"].max() * 1.18)
+    ax_hub.set_title("🏭  Veículos por HUB", fontsize=11, fontweight="bold", color=NAVY, pad=8)
+
+    # ── GRÁFICO 2: Pizza classes ──────────────────────
+    ax_cls = fig.add_subplot(gs[2, 1])
+    if not resumo_cls_df.empty and "Usado" in resumo_cls_df.columns:
+        cls_tot = resumo_cls_df.groupby("vehicle_class", as_index=False)["Usado"].sum()
+        cls_tot = cls_tot[cls_tot["Usado"] > 0].sort_values("Usado", ascending=False)
+        cores = [NAVY, TEAL, ACCENT, AMBER, CORAL, PURPLE, GRAY]
+        wedges, texts, autotexts = ax_cls.pie(
+            cls_tot["Usado"], labels=cls_tot["vehicle_class"],
+            autopct="%1.0f%%", colors=cores[:len(cls_tot)],
+            pctdistance=0.78, wedgeprops=dict(width=0.55, edgecolor="white"),
+            startangle=90,
+        )
+        for t in texts: t.set_fontsize(8); t.set_color(NAVY)
+        for at in autotexts: at.set_fontsize(7); at.set_color("white"); at.set_fontweight("bold")
+    ax_cls.set_title("🚛  Distribuição por Classe", fontsize=11, fontweight="bold", color=NAVY, pad=8)
+    ax_cls.set_facecolor("white")
+
+    # ── GRÁFICO 3: Oferta vs Usado ────────────────────
+    ax_frota = fig.add_subplot(gs[3, 0])
+    if not resumo_frota_df.empty and "Oferta" in resumo_frota_df.columns:
+        frotas = resumo_frota_df["Tipo Frota"].tolist()
+        x = np.arange(len(frotas)); w = 0.35
+        bars_o = ax_frota.bar(x - w/2, resumo_frota_df["Oferta"], w, label="Oferta", color=BLUE, edgecolor="white")
+        bars_u = ax_frota.bar(x + w/2, resumo_frota_df["Usado"],  w, label="Usado",  color=ACCENT, edgecolor="white")
+        for bars in [bars_o, bars_u]:
+            for bar in bars:
+                v = bar.get_height()
+                if v > 0:
+                    ax_frota.text(bar.get_x()+bar.get_width()/2, v+0.5, str(int(v)),
+                                  ha="center", fontsize=7, color=NAVY, fontweight="bold")
+        ax_frota.set_xticks(x); ax_frota.set_xticklabels(frotas, fontsize=8, rotation=15)
+        ax_frota.tick_params(labelsize=8)
+        ax_frota.legend(fontsize=8, loc="upper right")
+        ax_frota.set_facecolor("#F8FAFC")
+        ax_frota.spines["top"].set_visible(False); ax_frota.spines["right"].set_visible(False)
+    ax_frota.set_title("📊  Oferta vs Utilizado por Frota", fontsize=11, fontweight="bold", color=NAVY, pad=8)
+
+    # ── GRÁFICO 4: Utilização % ───────────────────────
+    ax_util = fig.add_subplot(gs[3, 1])
+    if not resumo_frota_df.empty and "Utilizacao_%" in resumo_frota_df.columns:
+        frotas = resumo_frota_df["Tipo Frota"].tolist()
+        vals   = (resumo_frota_df["Utilizacao_%"] * 100).round(1).tolist()
+        cores  = [GREEN if v >= 80 else (AMBER if v >= 50 else CORAL) for v in vals]
+        bars   = ax_util.bar(frotas, vals, color=cores, edgecolor="white")
+        for bar, val in zip(bars, vals):
+            ax_util.text(bar.get_x()+bar.get_width()/2, bar.get_height()+1,
+                         f"{val:.0f}%", ha="center", fontsize=8, color=NAVY, fontweight="bold")
+        ax_util.set_ylim(0, 115)
+        ax_util.tick_params(axis="x", labelsize=8, rotation=15)
+        ax_util.tick_params(axis="y", labelsize=8)
+        ax_util.set_facecolor("#F8FAFC")
+        ax_util.spines["top"].set_visible(False); ax_util.spines["right"].set_visible(False)
+        ax_util.axhline(80, color=GREEN, linewidth=0.8, linestyle="--", alpha=0.5)
+        ax_util.text(len(frotas)-0.5, 81, "meta 80%", fontsize=7, color=GREEN, alpha=0.7)
+    ax_util.set_title("📈  Utilização % por Frota", fontsize=11, fontweight="bold", color=NAVY, pad=8)
+
+    # ── TABELA: Resumo por Frota ──────────────────────
+    ax_tbl_frota = fig.add_subplot(gs[4, :])
+    ax_tbl_frota.axis("off")
+    ax_tbl_frota.set_title("📋  Resumo por Tipo de Frota", fontsize=11, fontweight="bold",
+                            color=NAVY, pad=8, loc="left")
+    if not resumo_frota_df.empty:
+        df_show = resumo_frota_df.copy()
+        if "Utilizacao_%" in df_show.columns:
+            df_show["Utilizacao_%"] = (df_show["Utilizacao_%"]*100).round(1).astype(str) + "%"
+        cols = [c for c in ["Tipo Frota","Oferta","Usado","Saldo","Utilizacao_%"] if c in df_show.columns]
+        df_show = df_show[cols]
+        col_labels = [c.replace("_"," ") for c in cols]
+        cell_data  = df_show.values.tolist()
+        tbl = ax_tbl_frota.table(
+            cellText=cell_data, colLabels=col_labels,
+            cellLoc="center", loc="center",
+            bbox=[0, 0, 1, 1],
+        )
+        tbl.auto_set_font_size(False); tbl.set_fontsize(9)
+        for (row, col), cell in tbl.get_celld().items():
+            cell.set_edgecolor("#D0DAFF")
+            if row == 0:
+                cell.set_facecolor(NAVY); cell.set_text_props(color="white", fontweight="bold")
+            elif row % 2 == 0:
+                cell.set_facecolor(LGRAY)
+            else:
+                cell.set_facecolor("white")
+
+    # ── TABELA: Top HUBs + Faltas ─────────────────────
+    ax_tbl_hub   = fig.add_subplot(gs[5, 0])
+    ax_tbl_falta = fig.add_subplot(gs[5, 1])
+
+    ax_tbl_hub.axis("off")
+    ax_tbl_hub.set_title("🏆  Top HUBs por volume", fontsize=11, fontweight="bold",
+                          color=NAVY, pad=8, loc="left")
+    if not uso_hub_df.empty:
+        hub_rank = uso_hub_df.groupby("HUB", as_index=False)["Veiculos"].sum().sort_values("Veiculos", ascending=False).head(8)
+        tbl2 = ax_tbl_hub.table(
+            cellText=hub_rank.values.tolist(), colLabels=["HUB","Veículos"],
+            cellLoc="center", loc="center", bbox=[0, 0, 1, 1],
+        )
+        tbl2.auto_set_font_size(False); tbl2.set_fontsize(9)
+        for (row, col), cell in tbl2.get_celld().items():
+            cell.set_edgecolor("#D0DAFF")
+            if row == 0:
+                cell.set_facecolor(TEAL); cell.set_text_props(color="white", fontweight="bold")
+            elif row % 2 == 0:
+                cell.set_facecolor(LGRAY)
+            else:
+                cell.set_facecolor("white")
+
+    ax_tbl_falta.axis("off")
+    titulo_falta = "⚠️  Clusters com falta" if n_faltas > 0 else "✅  Sem faltas de oferta"
+    ax_tbl_falta.set_title(titulo_falta, fontsize=11, fontweight="bold",
+                            color=CORAL if n_faltas > 0 else GREEN, pad=8, loc="left")
+    if n_faltas > 0 and not faltas_df.empty:
+        cols_f = ["Cluster","Veiculos_SemOferta","Gap_m3","Gap_kg"]
+        df_f   = faltas_df[[c for c in cols_f if c in faltas_df.columns]].head(8)
+        for c in df_f.select_dtypes("float").columns:
+            df_f[c] = df_f[c].round(1)
+        tbl3 = ax_tbl_falta.table(
+            cellText=df_f.values.tolist(),
+            colLabels=[c.replace("_"," ") for c in df_f.columns],
+            cellLoc="center", loc="center", bbox=[0, 0, 1, 1],
+        )
+        tbl3.auto_set_font_size(False); tbl3.set_fontsize(8)
+        for (row, col), cell in tbl3.get_celld().items():
+            cell.set_edgecolor("#FFD0D0")
+            if row == 0:
+                cell.set_facecolor(CORAL); cell.set_text_props(color="white", fontweight="bold")
+            elif row % 2 == 0:
+                cell.set_facecolor("#FFF5F5")
+            else:
+                cell.set_facecolor("white")
+    elif n_faltas == 0:
+        ax_tbl_falta.text(0.5, 0.5, "Todos os clusters foram\natendidos com sucesso ✓",
+                          ha="center", va="center", fontsize=12, color=GREEN,
+                          fontweight="bold", transform=ax_tbl_falta.transAxes)
+
+    # ── RODAPÉ ────────────────────────────────────────
+    ax_footer = fig.add_subplot(gs[6, :])
+    ax_footer.axis("off")
+    ax_footer.text(0.5, 0.6, "Gerado automaticamente pelo App de Alocação de Veículos por Cluster",
+                   ha="center", va="center", fontsize=8, color=GRAY,
+                   transform=ax_footer.transAxes)
+    ax_footer.axhline(0.85, color=TEAL, linewidth=1.5)
+
+    # ── Salva PNG ─────────────────────────────────────
+    buf = _io.BytesIO()
+    fig.savefig(buf, format="png", dpi=150, bbox_inches="tight", facecolor="#F1F5F9")
+    plt.close(fig)
+    buf.seek(0)
+    return buf.read()
+
+
+# =========================
 # STREAMLIT UI
 # =========================
 st.set_page_config(page_title="Alocação por Cluster", layout="wide", page_icon="🚛")
@@ -1289,21 +1577,25 @@ with st.sidebar:
 
 run = st.button("Rodar alocação", type="primary", disabled=not (plan_file and is_file))
 
+# Inicializa session_state
+if "resultado" not in st.session_state:
+    st.session_state.resultado = None
+
 if run:
     try:
+        import sys
+        mod = sys.modules[__name__]
+        mod.OCCUPANCY_M3 = occupancy_m3
+        mod.OCCUPANCY_KG = occupancy_kg
+        mod.VUC_BASE_M3_EFF = 16 * occupancy_m3
+        mod.VUC_BASE_KG_EFF = 1800 * occupancy_kg
+        mod.MEDIO_BASE_M3_EFF = 37 * occupancy_m3
+        mod.MEDIO_BASE_KG_EFF = 3500 * occupancy_kg
+
         progress = st.progress(0, text="Lendo arquivos...")
         plan_df = load_excel(plan_file)
         is_df = load_excel(is_file)
         progress.progress(20, text="Processando alocação...")
-
-        # Aplica ocupação dos sliders sobrescrevendo as constantes globais
-        global OCCUPANCY_M3, OCCUPANCY_KG, VUC_BASE_M3_EFF, VUC_BASE_KG_EFF, MEDIO_BASE_M3_EFF, MEDIO_BASE_KG_EFF
-        OCCUPANCY_M3 = occupancy_m3
-        OCCUPANCY_KG = occupancy_kg
-        VUC_BASE_M3_EFF = 16 * OCCUPANCY_M3
-        VUC_BASE_KG_EFF = 1800 * OCCUPANCY_KG
-        MEDIO_BASE_M3_EFF = 37 * OCCUPANCY_M3
-        MEDIO_BASE_KG_EFF = 3500 * OCCUPANCY_KG
 
         output_consolidado, saldo_plano, debug_alloc, saldo_debug, plan_common, isdata_norm = run_allocation(
             plan_df, is_df, enable_synergy=enable_synergy, return_debug=True
@@ -1318,96 +1610,263 @@ if run:
             saldo_final=saldo_plano,
         )
         analyses.update(demand_checks)
+        progress.progress(90, text="Gerando PNG do report...")
+        png_bytes = generate_report_png(
+            output_final=output_consolidado,
+            analyses=analyses,
+            occupancy_m3=occupancy_m3,
+            occupancy_kg=occupancy_kg,
+        )
         progress.progress(100, text="Concluído!")
         progress.empty()
 
-        st.success("✅ Processamento concluído!")
+        # Salva tudo no session_state para persistir entre interações
+        st.session_state.resultado = {
+            "output_consolidado": output_consolidado,
+            "saldo_plano": saldo_plano,
+            "analyses": analyses,
+            "png_bytes": png_bytes,
+            "occupancy_m3": occupancy_m3,
+            "occupancy_kg": occupancy_kg,
+        }
 
-        # =========================
-        # MÉTRICAS EXECUTIVAS
-        # =========================
-        faltas_df = analyses.get("Faltas_Resumo_Cluster", pd.DataFrame())
-        sinergia_df = analyses.get("Sinergia_Emprestimos", pd.DataFrame())
-        resumo_frota_df = analyses.get("Resumo_Frota", pd.DataFrame())
+    except Exception as e:
+        st.error("Erro ao processar. Veja detalhes abaixo:")
+        st.exception(e)
 
-        n_faltas = len(faltas_df) if not faltas_df.empty else 0
-        n_sinergia = int(sinergia_df["Veiculos"].sum()) if not sinergia_df.empty and "Veiculos" in sinergia_df.columns else 0
-        util_geral = 0.0
-        total_alocados = 0
+# Exibe resultados se existirem no session_state
+if st.session_state.resultado is not None:
+    r = st.session_state.resultado
+    output_consolidado = r["output_consolidado"]
+    saldo_plano        = r["saldo_plano"]
+    analyses           = r["analyses"]
+    png_bytes          = r.get("png_bytes", None)
+    occupancy_m3       = r["occupancy_m3"]
+    occupancy_kg       = r["occupancy_kg"]
+
+    if not run:
+        st.info("ℹ️ Exibindo resultado da última alocação. Clique em **Rodar alocação** para atualizar.")
+
+    # ── Cálculo das métricas ──────────────────────────
+    faltas_df       = analyses.get("Faltas_Resumo_Cluster", pd.DataFrame())
+    sinergia_df     = analyses.get("Sinergia_Emprestimos", pd.DataFrame())
+    resumo_frota_df = analyses.get("Resumo_Frota", pd.DataFrame())
+    resumo_cls_df   = analyses.get("Resumo_Classe", pd.DataFrame())
+    uso_hub_df      = analyses.get("Uso_HUB_Frota", pd.DataFrame())
+    dist_car_df     = analyses.get("Distribuicao_Transportadora", pd.DataFrame())
+
+    n_faltas      = len(faltas_df) if not faltas_df.empty else 0
+    n_sinergia    = int(sinergia_df["Veiculos"].sum()) if not sinergia_df.empty and "Veiculos" in sinergia_df.columns else 0
+    total_alocados = 0
+    total_oferta   = 0
+    total_saldo    = 0
+    util_geral     = 0.0
+    if not resumo_frota_df.empty and "Oferta" in resumo_frota_df.columns:
+        total_oferta   = int(resumo_frota_df["Oferta"].sum())
+        total_usado    = int(resumo_frota_df["Usado"].sum()) if "Usado" in resumo_frota_df.columns else 0
+        total_saldo    = int(resumo_frota_df["Saldo"].sum()) if "Saldo" in resumo_frota_df.columns else 0
+        total_alocados = total_usado
+        util_geral     = (total_usado / total_oferta * 100) if total_oferta > 0 else 0.0
+    n_clusters = output_consolidado["Cluster"].nunique() if not output_consolidado.empty else 0
+    n_hubs     = output_consolidado["HUB"].nunique()     if not output_consolidado.empty else 0
+
+    # ════════════════════════════════════════════════
+    # DOWNLOADS
+    # ════════════════════════════════════════════════
+    sheets = {"output_consolidado": output_consolidado, "saldo_plano": saldo_plano, **analyses}
+    excel_bytes = to_excel_bytes_multi(sheets)
+
+    st.markdown("#### ⬇️ Downloads")
+    dl1, dl2, dl3, dl4 = st.columns(4)
+    with dl1:
+        if png_bytes:
+            st.download_button("🖼️ Report (PNG)", data=png_bytes,
+                file_name="report_alocacao.png", mime="image/png",
+                use_container_width=True, type="primary")
+    with dl2:
+        st.download_button("📥 Excel completo", data=excel_bytes,
+            file_name="output_alocacao.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True)
+    with dl3:
+        st.download_button("📄 Output consolidado (CSV)", data=to_csv_bytes(output_consolidado),
+            file_name="output_consolidado.csv", mime="text/csv", use_container_width=True)
+    with dl4:
+        st.download_button("📄 Saldo do plano (CSV)", data=to_csv_bytes(saldo_plano),
+            file_name="saldo_plano.csv", mime="text/csv", use_container_width=True)
+
+    st.divider()
+
+    # ════════════════════════════════════════════════
+    # REPORT — CABEÇALHO
+    # ════════════════════════════════════════════════
+    from datetime import datetime
+    st.markdown(f"""
+    <div style="background:linear-gradient(135deg,#1E2761,#028090);border-radius:12px;padding:1.2rem 1.6rem;margin-bottom:1rem">
+        <div style="color:#02C39A;font-size:0.75rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase">Relatório de Alocação</div>
+        <div style="color:white;font-size:1.4rem;font-weight:700;margin:2px 0">Distribuição de Frota por Cluster</div>
+        <div style="color:#AABCD0;font-size:0.8rem">Gerado em {datetime.now().strftime("%d/%m/%Y às %H:%M")} &nbsp;·&nbsp; Ocupação m³: {occupancy_m3:.0%} &nbsp;·&nbsp; Ocupação kg: {occupancy_kg:.0%}</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # ════════════════════════════════════════════════
+    # REPORT — KPIs
+    # ════════════════════════════════════════════════
+    k1, k2, k3, k4, k5, k6 = st.columns(6)
+    kpi_style = "border:1px solid #E2E8F0;border-radius:10px;padding:0.7rem;text-align:center;background:#F8FAFF"
+    with k1:
+        st.markdown(f'<div style="{kpi_style}"><div style="font-size:1.6rem;font-weight:700;color:#1E2761">{total_alocados}</div><div style="font-size:0.7rem;color:#64748B">Veículos alocados</div></div>', unsafe_allow_html=True)
+    with k2:
+        cor_util = "#1D9E75" if util_geral >= 80 else "#EF9F27" if util_geral >= 50 else "#E24B4A"
+        st.markdown(f'<div style="{kpi_style}"><div style="font-size:1.6rem;font-weight:700;color:{cor_util}">{util_geral:.1f}%</div><div style="font-size:0.7rem;color:#64748B">Utilização</div></div>', unsafe_allow_html=True)
+    with k3:
+        st.markdown(f'<div style="{kpi_style}"><div style="font-size:1.6rem;font-weight:700;color:#1E2761">{total_oferta}</div><div style="font-size:0.7rem;color:#64748B">Oferta total</div></div>', unsafe_allow_html=True)
+    with k4:
+        st.markdown(f'<div style="{kpi_style}"><div style="font-size:1.6rem;font-weight:700;color:#534AB7">{n_sinergia}</div><div style="font-size:0.7rem;color:#64748B">Em sinergia</div></div>', unsafe_allow_html=True)
+    with k5:
+        st.markdown(f'<div style="{kpi_style}"><div style="font-size:1.6rem;font-weight:700;color:#1E2761">{n_clusters}</div><div style="font-size:0.7rem;color:#64748B">Clusters</div></div>', unsafe_allow_html=True)
+    with k6:
+        cor_falta = "#E24B4A" if n_faltas > 0 else "#1D9E75"
+        icone = "⚠️" if n_faltas > 0 else "✅"
+        st.markdown(f'<div style="{kpi_style}"><div style="font-size:1.6rem;font-weight:700;color:{cor_falta}">{icone} {n_faltas}</div><div style="font-size:0.7rem;color:#64748B">Clusters c/ falta</div></div>', unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # ════════════════════════════════════════════════
+    # REPORT — GRÁFICOS LINHA 1
+    # ════════════════════════════════════════════════
+    gc1, gc2 = st.columns(2)
+
+    with gc1:
+        st.markdown("##### 🏭 Veículos por HUB")
+        if not uso_hub_df.empty:
+            hub_tot = uso_hub_df.groupby("HUB", as_index=False)["Veiculos"].sum().sort_values("Veiculos", ascending=True)
+            fig_hub = px.bar(hub_tot, x="Veiculos", y="HUB", orientation="h",
+                text="Veiculos", color="Veiculos",
+                color_continuous_scale=["#028090","#02C39A"],
+                labels={"Veiculos": "Veículos", "HUB": ""})
+            fig_hub.update_traces(textposition="outside")
+            fig_hub.update_coloraxes(showscale=False)
+            fig_hub.update_layout(margin=dict(t=10,b=10,l=10,r=40), height=300,
+                plot_bgcolor="#F8FAFC", paper_bgcolor="white")
+            st.plotly_chart(fig_hub, use_container_width=True)
+
+    with gc2:
+        st.markdown("##### 🚛 Distribuição por Classe de Veículo")
+        if not resumo_cls_df.empty and "Usado" in resumo_cls_df.columns:
+            cls_tot = resumo_cls_df.groupby("vehicle_class", as_index=False)["Usado"].sum()
+            cls_tot = cls_tot[cls_tot["Usado"] > 0].sort_values("Usado", ascending=False)
+            fig_cls = px.pie(cls_tot, names="vehicle_class", values="Usado",
+                hole=0.45, color_discrete_sequence=["#1E2761","#028090","#02C39A","#F59E0B","#EF4444","#534AB7","#64748B"])
+            fig_cls.update_traces(textposition="inside", textinfo="percent+label")
+            fig_cls.update_layout(margin=dict(t=10,b=10), height=300,
+                showlegend=False, paper_bgcolor="white")
+            st.plotly_chart(fig_cls, use_container_width=True)
+
+    # ════════════════════════════════════════════════
+    # REPORT — GRÁFICOS LINHA 2
+    # ════════════════════════════════════════════════
+    gc3, gc4 = st.columns(2)
+
+    with gc3:
+        st.markdown("##### 📊 Oferta vs Utilizado por Tipo de Frota")
         if not resumo_frota_df.empty and "Oferta" in resumo_frota_df.columns:
-            total_oferta = resumo_frota_df["Oferta"].sum()
-            total_usado = resumo_frota_df["Usado"].sum() if "Usado" in resumo_frota_df.columns else 0
-            total_alocados = int(total_usado)
-            util_geral = (total_usado / total_oferta * 100) if total_oferta > 0 else 0.0
+            df_melt = resumo_frota_df[["Tipo Frota","Oferta","Usado"]].melt(
+                id_vars="Tipo Frota", var_name="Métrica", value_name="Qtd")
+            fig_frota = px.bar(df_melt, x="Tipo Frota", y="Qtd", color="Métrica",
+                barmode="group", text="Qtd",
+                color_discrete_map={"Oferta":"#2E4DA3","Usado":"#02C39A"},
+                labels={"Qtd":"Veículos","Tipo Frota":""})
+            fig_frota.update_traces(textposition="outside")
+            fig_frota.update_layout(margin=dict(t=10,b=10), height=300,
+                legend_title_text="", plot_bgcolor="#F8FAFC", paper_bgcolor="white")
+            st.plotly_chart(fig_frota, use_container_width=True)
 
-        m1, m2, m3, m4 = st.columns(4)
-        with m1:
-            st.metric("🚛 Veículos alocados", total_alocados)
-        with m2:
-            st.metric("📊 Utilização geral", f"{util_geral:.1f}%")
-        with m3:
-            st.metric("🔄 Em sinergia", n_sinergia)
-        with m4:
-            if n_faltas > 0:
-                st.metric("⚠️ Clusters com falta", n_faltas)
-            else:
-                st.metric("✅ Clusters com falta", 0)
+    with gc4:
+        st.markdown("##### 📈 Utilização % por Tipo de Frota")
+        if not resumo_frota_df.empty and "Utilizacao_%" in resumo_frota_df.columns:
+            df_util = resumo_frota_df.copy()
+            df_util["Util_%"] = (df_util["Utilizacao_%"] * 100).round(1)
+            df_util["Cor"] = df_util["Util_%"].apply(
+                lambda x: "#1D9E75" if x >= 80 else ("#EF9F27" if x >= 50 else "#E24B4A"))
+            fig_util = px.bar(df_util, x="Tipo Frota", y="Util_%",
+                text=df_util["Util_%"].astype(str) + "%",
+                color="Cor", color_discrete_map="identity",
+                labels={"Util_%":"Utilização (%)","Tipo Frota":""})
+            fig_util.update_traces(textposition="outside")
+            fig_util.update_layout(margin=dict(t=10,b=10), height=300, showlegend=False,
+                plot_bgcolor="#F8FAFC", paper_bgcolor="white", yaxis_range=[0,115])
+            st.plotly_chart(fig_util, use_container_width=True)
 
-        st.divider()
+    # ════════════════════════════════════════════════
+    # REPORT — TABELA RESUMO POR FROTA
+    # ════════════════════════════════════════════════
+    st.markdown("##### 📋 Resumo por Tipo de Frota")
+    if not resumo_frota_df.empty:
+        df_show = resumo_frota_df.copy()
+        if "Utilizacao_%" in df_show.columns:
+            df_show["Utilizacao_%"] = (df_show["Utilizacao_%"] * 100).round(1).astype(str) + "%"
+        st.dataframe(df_show, use_container_width=True, hide_index=True)
 
-        # =========================
-        # DOWNLOADS NO TOPO
-        # =========================
-        sheets = {"output_consolidado": output_consolidado, "saldo_plano": saldo_plano, **analyses}
-        excel_bytes = to_excel_bytes_multi(sheets)
+    # ════════════════════════════════════════════════
+    # REPORT — TOP HUBs + ALERTA DE FALTAS
+    # ════════════════════════════════════════════════
+    col_hub, col_falta = st.columns(2)
 
-        st.markdown("#### ⬇️ Downloads")
-        dl1, dl2, dl3 = st.columns(3)
-        with dl1:
-            st.download_button(
-                "📥 Excel completo (todas as abas)",
-                data=excel_bytes,
-                file_name="output_alocacao_por_cluster.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                type="primary",
-            )
-        with dl2:
-            st.download_button(
-                "📄 Output consolidado (CSV)",
-                data=to_csv_bytes(output_consolidado),
-                file_name="output_consolidado.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
-        with dl3:
-            st.download_button(
-                "📄 Saldo do plano (CSV)",
-                data=to_csv_bytes(saldo_plano),
-                file_name="saldo_plano.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
+    with col_hub:
+        st.markdown("##### 🏆 Top HUBs por volume alocado")
+        if not uso_hub_df.empty:
+            hub_rank = uso_hub_df.groupby("HUB", as_index=False)["Veiculos"].sum().sort_values("Veiculos", ascending=False)
+            st.dataframe(hub_rank, use_container_width=True, hide_index=True)
 
-        st.divider()
+    with col_falta:
+        st.markdown("##### ⚠️ Clusters com falta de oferta")
+        if n_faltas == 0:
+            st.success("✅ Nenhum cluster com falta de oferta.")
+        else:
+            cols_falt = ["Cluster","Veiculos_SemOferta","Gap_m3","Gap_kg"]
+            df_falt = faltas_df[[c for c in cols_falt if c in faltas_df.columns]]
+            st.dataframe(df_falt, use_container_width=True, hide_index=True)
 
-        # =========================
-        # ABAS PRINCIPAIS
-        # =========================
-        tab1, tab2, tab3, tab4 = st.tabs([
-            "📋 Resultado",
-            "📈 Gráficos",
-            "📊 Análises detalhadas",
-            "⚠️ Diagnóstico de faltas",
-        ])
+    # ════════════════════════════════════════════════
+    # REPORT — ANÁLISES DETALHADAS (EXPANSÍVEL)
+    # ════════════════════════════════════════════════
+    st.divider()
+    with st.expander("🔍 Análises detalhadas", expanded=False):
+        tab1, tab2, tab3 = st.tabs(["📋 Tabelas", "🔄 Sinergia", "📦 Output consolidado"])
 
-        # ── ABA 1: RESULTADO ──────────────────────────────
         with tab1:
+            st.markdown("##### Resumo por Classe de Veículo")
+            st.dataframe(analyses.get("Resumo_Classe"), use_container_width=True, hide_index=True)
+
+            cA, cB = st.columns(2)
+            with cA:
+                st.markdown("##### Uso por Cluster × Tipo Frota")
+                st.dataframe(analyses.get("Uso_Cluster_Frota"), use_container_width=True, hide_index=True)
+            with cB:
+                st.markdown("##### Uso por HUB × Tipo Frota")
+                st.dataframe(analyses.get("Uso_HUB_Frota"), use_container_width=True, hide_index=True)
+
+            st.markdown("##### Distribuição por Transportadora")
+            st.dataframe(analyses.get("Distribuicao_Transportadora"), use_container_width=True, hide_index=True)
+
+            st.markdown("##### Demanda × Capacidade Alocada — por Cluster")
+            st.dataframe(analyses.get("Demanda_vs_Capacidade_Cluster"), use_container_width=True, hide_index=True)
+
+            st.markdown("##### Demanda × Capacidade Alocada — por HUB")
+            st.dataframe(analyses.get("Demanda_vs_Capacidade_HUB"), use_container_width=True, hide_index=True)
+
+        with tab2:
+            st.markdown("##### Sinergia — empréstimos entre clusters")
+            st.dataframe(analyses.get("Sinergia_Emprestimos"), use_container_width=True, hide_index=True)
+            st.markdown("##### Proporcionalidade por bucket")
+            st.dataframe(analyses.get("Proporcionalidade_Bucket"), use_container_width=True, hide_index=True)
+
+        with tab3:
             st.markdown("##### Filtros")
             all_clusters = sorted(output_consolidado["Cluster"].astype(str).unique().tolist()) if not output_consolidado.empty else []
             all_hubs     = sorted(output_consolidado["HUB"].astype(str).unique().tolist()) if not output_consolidado.empty else []
             all_frotas   = sorted(output_consolidado["Tipo Frota"].astype(str).unique().tolist()) if not output_consolidado.empty else []
-
             fc1, fc2, fc3 = st.columns(3)
             with fc1:
                 sel_clusters = st.multiselect("Cluster", all_clusters, placeholder="Todos")
@@ -1426,110 +1885,11 @@ if run:
 
             r1, r2 = st.columns(2)
             with r1:
-                label = "Output consolidado" + (" (filtrado)" if any([sel_clusters, sel_hubs, sel_frotas]) else "")
-                st.markdown(f"##### {label}")
-                st.dataframe(out_filtrado, use_container_width=True, hide_index=True, height=420)
+                st.markdown("##### Output consolidado")
+                st.dataframe(out_filtrado, use_container_width=True, hide_index=True, height=400)
             with r2:
-                st.markdown("##### Saldo do plano (disponibilidade restante ≥ 1)")
-                st.dataframe(saldo_plano, use_container_width=True, hide_index=True, height=420)
+                st.markdown("##### Saldo do plano")
+                st.dataframe(saldo_plano, use_container_width=True, hide_index=True, height=400)
 
-        # ── ABA 2: GRÁFICOS ───────────────────────────────
-        with tab2:
-            g1, g2 = st.columns(2)
-            with g1:
-                st.markdown("**Oferta vs Usado por Tipo Frota**")
-                if not resumo_frota_df.empty and "Oferta" in resumo_frota_df.columns:
-                    df_melt = resumo_frota_df[["Tipo Frota", "Oferta", "Usado"]].melt(
-                        id_vars="Tipo Frota", var_name="Métrica", value_name="Qtd"
-                    )
-                    fig = px.bar(df_melt, x="Tipo Frota", y="Qtd", color="Métrica", barmode="group",
-                                 color_discrete_map={"Oferta": "#378ADD", "Usado": "#1D9E75"})
-                    fig.update_layout(margin=dict(t=10, b=10), height=320, legend_title_text="")
-                    st.plotly_chart(fig, use_container_width=True)
-
-            with g2:
-                st.markdown("**Utilização % por Tipo Frota**")
-                if not resumo_frota_df.empty and "Utilizacao_%" in resumo_frota_df.columns:
-                    fig2 = px.bar(resumo_frota_df, x="Tipo Frota", y="Utilizacao_%",
-                                  color="Utilizacao_%",
-                                  color_continuous_scale=["#E24B4A", "#EF9F27", "#1D9E75"],
-                                  range_color=[0, 1])
-                    fig2.update_layout(margin=dict(t=10, b=10), height=320, showlegend=False)
-                    fig2.update_traces(texttemplate="%{y:.0%}", textposition="outside")
-                    st.plotly_chart(fig2, use_container_width=True)
-
-            g3, g4 = st.columns(2)
-            with g3:
-                st.markdown("**Veículos alocados por HUB**")
-                uso_hub = analyses.get("Uso_HUB_Frota", pd.DataFrame())
-                if not uso_hub.empty:
-                    hub_tot = uso_hub.groupby("HUB", as_index=False)["Veiculos"].sum()
-                    fig3 = px.bar(hub_tot, x="HUB", y="Veiculos", color_discrete_sequence=["#534AB7"])
-                    fig3.update_layout(margin=dict(t=10, b=10), height=300)
-                    st.plotly_chart(fig3, use_container_width=True)
-
-            with g4:
-                st.markdown("**Distribuição por Classe de Veículo**")
-                resumo_cls_df = analyses.get("Resumo_Classe", pd.DataFrame())
-                if not resumo_cls_df.empty and "Usado" in resumo_cls_df.columns:
-                    cls_tot = resumo_cls_df.groupby("vehicle_class", as_index=False)["Usado"].sum()
-                    cls_tot = cls_tot[cls_tot["Usado"] > 0]
-                    fig4 = px.pie(cls_tot, names="vehicle_class", values="Usado",
-                                  color_discrete_sequence=px.colors.qualitative.Safe)
-                    fig4.update_layout(margin=dict(t=10, b=10), height=300)
-                    st.plotly_chart(fig4, use_container_width=True)
-
-        # ── ABA 3: ANÁLISES DETALHADAS ────────────────────
-        with tab3:
-            st.markdown("##### Resumo por Tipo de Frota")
-            st.dataframe(analyses.get("Resumo_Frota"), use_container_width=True, hide_index=True)
-
-            st.markdown("##### Resumo por Classe de Veículo")
-            st.dataframe(analyses.get("Resumo_Classe"), use_container_width=True, hide_index=True)
-
-            cA, cB = st.columns(2)
-            with cA:
-                st.markdown("##### Uso por Cluster × Tipo Frota")
-                st.dataframe(analyses.get("Uso_Cluster_Frota"), use_container_width=True, hide_index=True)
-            with cB:
-                st.markdown("##### Uso por HUB × Tipo Frota")
-                st.dataframe(analyses.get("Uso_HUB_Frota"), use_container_width=True, hide_index=True)
-
-            st.markdown("##### Distribuição por Transportadora")
-            st.dataframe(analyses.get("Distribuicao_Transportadora"), use_container_width=True, hide_index=True)
-
-            st.markdown("##### Uso por Cluster × Transportadora")
-            st.dataframe(analyses.get("Uso_Cluster_Transportadora"), use_container_width=True, hide_index=True)
-
-            st.markdown("##### Sinergia — empréstimos entre clusters")
-            st.dataframe(analyses.get("Sinergia_Emprestimos"), use_container_width=True, hide_index=True)
-
-            st.markdown("##### Proporcionalidade por bucket")
-            st.dataframe(analyses.get("Proporcionalidade_Bucket"), use_container_width=True, hide_index=True)
-
-            st.markdown("##### Demanda × Capacidade Alocada × Plano — por Cluster")
-            st.dataframe(analyses.get("Demanda_vs_Capacidade_Cluster"), use_container_width=True, hide_index=True)
-
-            st.markdown("##### Demanda × Capacidade Alocada — por HUB")
-            st.dataframe(analyses.get("Demanda_vs_Capacidade_HUB"), use_container_width=True, hide_index=True)
-
-        # ── ABA 4: DIAGNÓSTICO DE FALTAS ──────────────────
-        with tab4:
-            if n_faltas == 0:
-                st.success("✅ Nenhum cluster com falta de oferta nesta rodada.")
-            else:
-                st.error(f"⚠️ {n_faltas} cluster(s) com indicativo de falta de oferta ou gap de capacidade.")
-                st.dataframe(analyses.get("Faltas_Resumo_Cluster"), use_container_width=True, hide_index=True)
-                st.markdown("""
-> **O que significa cada coluna:**
-> - **Veiculos_SemOferta** — entregas registradas como `(SEM OFERTA)`, ou seja, sem veículo disponível no pool
-> - **Gap_m3 / Gap_kg** — diferença entre a demanda e a capacidade efetivamente alocada
-> - **Falta_Disponibilidade** — flag indicando que houve déficit nesse cluster
-                """)
-
-
-    except Exception as e:
-        st.error("Erro ao processar. Veja detalhes abaixo:")
-        st.exception(e)
 else:
     st.info("Faça upload dos 2 arquivos na barra lateral e clique em **Rodar alocação**.")
